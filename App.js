@@ -1,14 +1,11 @@
+import "./src/utils/webAlert";
 import { Ionicons } from "@expo/vector-icons";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
-import { ActivityIndicator, View } from "react-native";
+import { ActivityIndicator, Text, TouchableOpacity, View } from "react-native";
 
 import { AuthProvider, useAuth } from "./src/context/AuthContext";
-
-// 인증 화면
-import LoginScreen from "./src/screens/LoginScreen";
-import SignupScreen from "./src/screens/SignupScreen";
 
 // 메인 화면
 import CalendarScreen from "./src/screens/CalendarScreen";
@@ -70,31 +67,31 @@ function AppStack() {
   );
 }
 
-function AuthStack() {
-  return (
-    <Stack.Navigator screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="Login" component={LoginScreen} />
-      <Stack.Screen
-        name="Signup"
-        component={SignupScreen}
-        options={{ animation: "slide_from_bottom" }}
-      />
-    </Stack.Navigator>
-  );
-}
-
 function RootNavigator() {
-  const { user, loading } = useAuth();
+  const { user, loading, error, retry } = useAuth();
 
-  if (loading) {
-    return (
-      <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#1B3080" }}>
+  if (user) return <AppStack />;
+
+  // 관람객 계정 준비 중 / 서버 연결 실패
+  return (
+    <View style={{ flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: "#1B3080", padding: 32 }}>
+      {loading || !error ? (
         <ActivityIndicator size="large" color="#5BC8EA" />
-      </View>
-    );
-  }
-
-  return user ? <AppStack /> : <AuthStack />;
+      ) : (
+        <>
+          <Text style={{ color: "white", fontSize: 16, textAlign: "center", marginBottom: 20, lineHeight: 24 }}>
+            {error}
+          </Text>
+          <TouchableOpacity
+            onPress={retry}
+            style={{ backgroundColor: "#5BC8EA", paddingHorizontal: 28, paddingVertical: 12, borderRadius: 14 }}
+          >
+            <Text style={{ color: "#1B3080", fontWeight: "800", fontSize: 15 }}>다시 시도</Text>
+          </TouchableOpacity>
+        </>
+      )}
+    </View>
+  );
 }
 
 export default function App() {

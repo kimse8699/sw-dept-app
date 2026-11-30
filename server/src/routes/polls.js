@@ -3,6 +3,7 @@ const router = express.Router();
 const { Poll, PollOption, PollVote } = require("../models");
 const { verifyToken, verifyAdmin } = require("../middleware/auth");
 const sequelize = require("../config/database");
+const { withLock } = require("../config/lock");
 
 // GET /api/polls - 투표 목록
 router.get("/", verifyToken, async (req, res) => {
@@ -13,7 +14,7 @@ router.get("/", verifyToken, async (req, res) => {
     const polls = await Poll.findAll({
       where,
       include: [{ model: PollOption, as: "options" }],
-      order: [["createdAt", "DESC"]],
+      order: [["id", "ASC"], [{ model: PollOption, as: "options" }, "id", "ASC"]],
     });
 
     // 내 투표 여부 포함
@@ -37,39 +38,30 @@ router.get("/", verifyToken, async (req, res) => {
 
 // POST /api/polls/:id/vote - 투표하기
 router.post("/:id/vote", verifyToken, async (req, res) => {
-  const { optionId } = req.body;
+  const optionId = Number(req.body.optionId);
+  const pollId = Number(req.params.id);
   if (!optionId) return res.status(400).json({ error: "optionId 필수입니다." });
 
-  const t = await sequelize.transaction();
   try {
-    const existing = await PollVote.findOne({
-      where: { pollId: req.params.id, userId: req.user.id },
-      transaction: t,
-    });
-    if (existing) {
-      await t.rollback();
-      return res.status(409).json({ error: "이미 투표했습니다." });
-    }
+    const result = await withLock(async () => {
+      const poll = await Poll.findByPk(pollId);
+      if (!poll || !poll.isActive) return { status: 400, error: "진행 중인 투표가 아닙니다." };
 
-    await PollVote.create(
-      { pollId: req.params.id, userId: req.user.id, optionId },
-      { transaction: t }
-    );
-    await PollOption.increment("votes", {
-      by: 1,
-      where: { id: optionId },
-      transaction: t,
-    });
-    await Poll.increment("total", {
-      by: 1,
-      where: { id: req.params.id },
-      transaction: t,
+      const option = await PollOption.findOne({ where: { id: optionId, pollId } });
+      if (!option) return { status: 400, error: "잘못된 선택지입니다." };
+
+      const existing = await PollVote.findOne({ where: { pollId, userId: req.user.id } });
+      if (existing) return { status: 409, error: "이미 투표했습니다." };
+
+      await PollVote.create({ pollId, userId: req.user.id, optionId });
+      await option.increment("votes", { by: 1 });
+      await poll.increment("total", { by: 1 });
+      return { status: 200 };
     });
 
-    await t.commit();
+    if (result.error) return res.status(result.status).json({ error: result.error });
     res.json({ success: true });
   } catch (e) {
-    await t.rollback();
     res.status(500).json({ error: e.message });
   }
 });

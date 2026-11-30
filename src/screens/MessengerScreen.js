@@ -1,6 +1,8 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useState } from "react";
+import { useFocusEffect } from "@react-navigation/native";
+import { useCallback, useState } from "react";
 import { useAuth } from "../context/AuthContext";
+import api from "../services/api";
 import {
   FlatList,
   Platform,
@@ -73,24 +75,63 @@ const ALL_ROOMS = [
   },
 ];
 
+// 마지막 메시지 시간 표시 (오늘이면 시각, 아니면 날짜)
+export function formatChatTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) {
+    return d.toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
+  }
+  const y = new Date(now);
+  y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return "어제";
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
 const ADMIN_TABS = ["전체", "1학년", "2학년", "3학년", "4학년"];
 
-const getVisibleRooms = (user) => {
-  if (user?.isAdmin) return ALL_ROOMS;
-  return ALL_ROOMS.filter(
-    (r) => r.yearId === "notice" || r.yearId === user?.yearId
-  );
-};
+// 전시용: 로그인 없이 쓰므로 모든 채팅방을 누구나 볼 수 있음
+const getVisibleRooms = () => ALL_ROOMS;
 
 export default function MessengerScreen({ navigation }) {
   const { profile } = useAuth();
   const [adminTab, setAdminTab] = useState("전체");
+  const [serverRooms, setServerRooms] = useState({});
+
+  // 화면이 보이는 동안 5초마다 방 목록(마지막 메시지) 새로고침
+  useFocusEffect(
+    useCallback(() => {
+      let alive = true;
+      const load = async () => {
+        try {
+          const res = await api.get("/chat/rooms");
+          if (alive) setServerRooms(Object.fromEntries(res.data.map((r) => [r.id, r])));
+        } catch {}
+      };
+      load();
+      const timer = setInterval(load, 5000);
+      return () => {
+        alive = false;
+        clearInterval(timer);
+      };
+    }, [])
+  );
 
   const currentUser = {
     yearId: profile?.yearId || "y1",
     isAdmin: profile?.isAdmin || false,
   };
-  const visibleRooms = getVisibleRooms(currentUser);
+  const visibleRooms = getVisibleRooms(currentUser).map((room) => {
+    const info = serverRooms[room.id];
+    return {
+      ...room,
+      lastMsg: info?.last ? `${info.last.sender}: ${info.last.text}` : "아직 메시지가 없습니다",
+      time: formatChatTime(info?.last?.createdAt),
+      unread: 0,
+      count: info?.count || 0,
+    };
+  });
 
   const displayedRooms = currentUser.isAdmin && adminTab !== "전체"
     ? visibleRooms.filter((r) => r.yearId === "notice" || r.yearLabel === adminTab)
@@ -161,7 +202,7 @@ export default function MessengerScreen({ navigation }) {
         <View style={styles.yearBanner}>
           <View style={[styles.yearDot, { backgroundColor: "#6366F1" }]} />
           <Text style={styles.yearBannerText}>
-            {profile?.yearLabel || ""} ({(profile?.studentId || "").slice(0, 4)}학번) 학우방에 참여 중
+            {profile?.name || "관람객"}님, 모든 채팅방에 자유롭게 참여해보세요
           </Text>
         </View>
       )}

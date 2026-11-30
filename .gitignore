@@ -47,3 +47,6 @@ app-example
 server/.env
 server/firebase-service-account.json
 *.json.secret
+
+# SQLite DB 파일
+server/data/

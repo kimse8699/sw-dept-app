@@ -1,84 +1,46 @@
 /**
- * 가짜 API 레이어 — axios와 동일한 인터페이스 유지
- * 실제 HTTP 요청 없이 mockData를 딜레이 후 반환
+ * 실제 서버 API 클라이언트
+ *
+ * - 웹: 앱과 서버가 같은 주소에서 제공되므로 기본값 "/api"
+ * - 다른 주소의 서버를 쓰려면 EXPO_PUBLIC_API_URL 설정 (예: http://192.168.0.10:3000/api)
  */
-import {
-  MOCK_PROFILE,
-  NOTICES,
-  POLLS_ACTIVE,
-  POLLS_ENDED,
-  RESERVATION_ITEMS,
-} from "../data/mockData";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import axios from "axios";
 
-const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
-const fakeDelay = () => sleep(Math.floor(Math.random() * 500) + 500);
+const api = axios.create({
+  baseURL: process.env.EXPO_PUBLIC_API_URL || "/api",
+  timeout: 10000,
+});
 
-const api = {
-  get: async (url, config = {}) => {
-    await fakeDelay();
+// 저장된 로그인 토큰을 모든 요청에 붙인다
+api.interceptors.request.use(async (config) => {
+  const token = await AsyncStorage.getItem("token");
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
 
-    if (url === "/users/me") {
-      return { data: MOCK_PROFILE };
-    }
-
-    if (url === "/notices") {
-      const type = config?.params?.type;
-      const data = type ? NOTICES.filter((n) => n.type === type) : NOTICES;
-      return { data };
-    }
-
-    if (url === "/polls") {
-      const active = config?.params?.active;
-      return {
-        data: active === "true"
-          ? POLLS_ACTIVE.map((p) => ({ ...p, options: p.options.map((o) => ({ ...o })) }))
-          : POLLS_ENDED.map((p) => ({ ...p, options: p.options.map((o) => ({ ...o })) })),
-      };
-    }
-
-    if (url === "/reservations") {
-      const myReservations = RESERVATION_ITEMS.filter((i) => !i.available)
-        .slice(0, 2)
-        .map((i) => ({ ...i, status: "active" }));
-      return { data: myReservations };
-    }
-
-    if (url === "/reservations/items") {
-      return { data: RESERVATION_ITEMS.map((i) => ({ ...i })) };
-    }
-
-    return { data: [] };
-  },
-
-  post: async (url, body = {}) => {
-    await fakeDelay();
-
-    if (url === "/auth/login") {
-      return { data: { token: "sw-jwt-token-abc123xyz", user: MOCK_PROFILE } };
-    }
-
-    if (url === "/auth/register") {
-      const yearLabelMap = { y1: "1학년", y2: "2학년", y3: "3학년", y4: "4학년" };
-      const newUser = {
-        ...MOCK_PROFILE,
-        name: body.name || MOCK_PROFILE.name,
-        studentId: body.studentId || MOCK_PROFILE.studentId,
-        yearId: body.yearId || "y3",
-        yearLabel: yearLabelMap[body.yearId] || "3학년",
-      };
-      return { data: { token: "sw-jwt-token-abc123xyz", user: newUser } };
-    }
-
-    if (url.match(/\/polls\/\d+\/vote/)) {
-      return { data: { success: true } };
-    }
-
-    if (url === "/reservations") {
-      return { data: { success: true, reservationId: Date.now() } };
-    }
-
-    return { data: { success: true } };
-  },
+// 토큰이 만료·무효(예: 서버 DB 초기화)이면 로그아웃 처리
+let onUnauthorized = null;
+export const setUnauthorizedHandler = (fn) => {
+  onUnauthorized = fn;
 };
+
+api.interceptors.response.use(
+  (res) => res,
+  (error) => {
+    const url = error.config?.url || "";
+    if (error.response?.status === 401 && !url.startsWith("/auth/") && !error.config?.skipAuthHandler) {
+      onUnauthorized?.();
+    }
+    if (!error.response) {
+      error.response = { data: { error: "서버에 연결할 수 없습니다. 잠시 후 다시 시도해주세요." } };
+    }
+    return Promise.reject(error);
+  }
+);
+
+// 서버 오류 메시지를 꺼내는 도우미
+export const errorMessage = (error, fallback = "오류가 발생했습니다.") =>
+  error?.response?.data?.error || fallback;
 
 export default api;

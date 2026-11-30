@@ -1,5 +1,6 @@
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
-import { useEffect, useState } from "react";
+import { useFocusEffect } from "@react-navigation/native";
+import { useCallback, useState } from "react";
 import {
   Platform,
   SafeAreaView,
@@ -41,9 +42,11 @@ export default function HomeScreen({ navigation }) {
     { name: "QnA", icon: "frequently-asked-questions", screen: "Chatbot", color: NAVY },
   ];
 
-  useEffect(() => {
-    fetchHomeData();
-  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      fetchHomeData();
+    }, [])
+  );
 
   const fetchHomeData = async () => {
     try {

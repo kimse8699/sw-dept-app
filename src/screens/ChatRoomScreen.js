@@ -1,6 +1,8 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useEffect, useRef, useState } from "react";
 import {
+  ActivityIndicator,
+  Alert,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -12,72 +14,86 @@ import {
   View,
 } from "react-native";
 
+import { useAuth } from "../context/AuthContext";
+import api, { errorMessage } from "../services/api";
+
 const NAVY = "#1B3080";
-const MY_NAME = "김세훈";
+const POLL_MS = 2500;
 
-const SAMPLE_MESSAGES = {
-  notice: [
-    { id: 1, sender: "학과봇", text: "📌 중간고사 기간 강의실 개방 안내입니다.\n\n운영 기간: 04.14 ~ 04.18\n운영 시간: 08:00 ~ 22:00\n장소: 공학관 301, 302호", time: "오전 10:23", isMe: false },
-    { id: 2, sender: "학과봇", text: "학생증 지참 필수입니다. 많은 이용 바랍니다.", time: "오전 10:24", isMe: false },
-  ],
-  y1: [
-    { id: 1, sender: "이민준", text: "안녕하세요! 알고리즘 과제 어떻게 하고 계세요?", time: "오전 9:20", isMe: false },
-    { id: 2, sender: "박지은", text: "저도 아직 못 풀었어요ㅠ", time: "오전 9:25", isMe: false },
-    { id: 3, sender: MY_NAME, text: "저도 지금 막혀서요ㅠㅠ 다이나믹 프로그래밍으로 접근했는데 맞는지 모르겠어요", time: "오전 9:30", isMe: true },
-    { id: 4, sender: "이민준", text: "혹시 알고리즘 과제 어떻게 풀었어요?", time: "오전 9:41", isMe: false },
-  ],
-  y2: [
-    { id: 1, sender: "최수연", text: "자료구조 시험 범위 어디까지예요?", time: "오전 8:10", isMe: false },
-    { id: 2, sender: "김도현", text: "트리까지래요! 그래프는 안 나온대요", time: "오전 8:15", isMe: false },
-    { id: 3, sender: MY_NAME, text: "감사합니다! 공부 열심히 해야겠네요", time: "오전 8:30", isMe: true },
-  ],
-  y3: [
-    { id: 1, sender: "홍길동", text: "다들 캡스톤 주제 정했나요?", time: "어제 오후 3:10", isMe: false },
-    { id: 2, sender: "이영희", text: "저는 AI 기반 학습 도우미로 생각 중이에요", time: "어제 오후 3:15", isMe: false },
-    { id: 3, sender: MY_NAME, text: "저는 아직 고민 중입니다!", time: "어제 오후 3:20", isMe: true },
-  ],
-  y4: [
-    { id: 1, sender: "졸업위원장", text: "졸업사진 촬영 일정 공지드립니다.\n\n일시: 5월 10일 오후 2시\n장소: 학교 정문 앞\n\n정장 착용 부탁드립니다.", time: "어제 오전 11:00", isMe: false },
-    { id: 2, sender: MY_NAME, text: "감사합니다! 꼭 참석하겠습니다.", time: "어제 오전 11:30", isMe: true },
-  ],
-  study: [
-    { id: 1, sender: "박스터디", text: "알고리즘 스터디 같이하실 분 구합니다!\n\n주 2회 (화/목) 오후 7시\n온라인/오프라인 병행", time: "월요일 오후 7:00", isMe: false },
-    { id: 2, sender: MY_NAME, text: "저 관심 있어요! 어떻게 신청하면 되나요?", time: "월요일 오후 7:30", isMe: true },
-  ],
-  capstone: [
-    { id: 1, sender: "지도교수", text: "캡스톤 발표 자료 양식 공유해드렸습니다. 이메일 확인해주세요.", time: "월요일 오전 10:00", isMe: false },
-  ],
-};
-
-let msgId = 300;
+const fmtTime = (iso) =>
+  new Date(iso).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" });
 
 export default function ChatRoomScreen({ navigation, route }) {
   const { room } = route.params;
-  const initialMsgs = SAMPLE_MESSAGES[room.id] || [];
-  const [messages, setMessages] = useState(initialMsgs);
+  const { profile } = useAuth();
+  const [rawMessages, setRawMessages] = useState([]);
+  const [canWrite, setCanWrite] = useState(true);
+  const [loading, setLoading] = useState(true);
+  const [sending, setSending] = useState(false);
   const [input, setInput] = useState("");
   const listRef = useRef(null);
+  const lastIdRef = useRef(0);
   const PRIMARY = room.color || NAVY;
 
-  const sendMessage = () => {
+  // 받은 메시지를 id 기준으로 합치기 (중복 제거)
+  const merge = (incoming) => {
+    if (!incoming.length) return;
+    setRawMessages((prev) => {
+      const seen = new Set(prev.map((m) => m.id));
+      const next = [...prev, ...incoming.filter((m) => !seen.has(m.id))].sort((a, b) => a.id - b.id);
+      lastIdRef.current = next.length ? next[next.length - 1].id : 0;
+      return next;
+    });
+  };
+
+  // 처음 불러오기 + 2.5초마다 새 메시지 확인
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const res = await api.get(`/chat/${room.id}/messages`, {
+          params: lastIdRef.current ? { after: lastIdRef.current } : {},
+        });
+        if (!alive) return;
+        setCanWrite(res.data.canWrite);
+        merge(res.data.messages);
+      } catch {
+      } finally {
+        if (alive) setLoading(false);
+      }
+    };
+    load();
+    const timer = setInterval(load, POLL_MS);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [room.id]);
+
+  const messages = rawMessages.map((m) => ({
+    ...m,
+    isMe: m.userId === profile?.id,
+    time: fmtTime(m.createdAt),
+  }));
+
+  const sendMessage = async () => {
     const trimmed = input.trim();
-    if (!trimmed) return;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: ++msgId,
-        sender: MY_NAME,
-        text: trimmed,
-        time: new Date().toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }),
-        isMe: true,
-      },
-    ]);
-    setInput("");
+    if (!trimmed || sending) return;
+    setSending(true);
+    try {
+      const res = await api.post(`/chat/${room.id}/messages`, { text: trimmed });
+      merge([res.data]);
+      setInput("");
+    } catch (e) {
+      Alert.alert("전송 실패", errorMessage(e, "메시지를 보내지 못했습니다."));
+    } finally {
+      setSending(false);
+    }
   };
 
   useEffect(() => {
     setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 100);
-  }, [messages]);
+  }, [rawMessages.length]);
 
   const renderItem = ({ item, index }) => {
     const showSender = !item.isMe && (index === 0 || messages[index - 1]?.sender !== item.sender);
@@ -136,6 +152,11 @@ export default function ChatRoomScreen({ navigation, route }) {
           contentContainerStyle={styles.msgList}
           renderItem={renderItem}
           ListEmptyComponent={
+            loading ? (
+              <View style={styles.emptyChat}>
+                <ActivityIndicator color={PRIMARY} />
+              </View>
+            ) : (
             <View style={styles.emptyChat}>
               <View style={[styles.emptyChatIcon, { backgroundColor: PRIMARY + "15" }]}>
                 <Ionicons name={room.icon} size={32} color={PRIMARY} />
@@ -143,10 +164,17 @@ export default function ChatRoomScreen({ navigation, route }) {
               <Text style={styles.emptyChatText}>{room.name}</Text>
               <Text style={styles.emptyChatSub}>첫 메시지를 보내보세요!</Text>
             </View>
+            )
           }
         />
 
         {/* 입력창 */}
+        {!canWrite ? (
+          <View style={styles.readOnlyBar}>
+            <Ionicons name="lock-closed-outline" size={14} color="#94a3b8" />
+            <Text style={styles.readOnlyText}>공지방은 관리자만 글을 쓸 수 있습니다</Text>
+          </View>
+        ) : (
         <View style={styles.inputBar}>
           <TextInput
             style={styles.input}
@@ -156,7 +184,8 @@ export default function ChatRoomScreen({ navigation, route }) {
             onChangeText={setInput}
             onSubmitEditing={sendMessage}
             returnKeyType="send"
-            multiline
+            blurOnSubmit={false}
+            maxLength={500}
           />
           <TouchableOpacity
             style={[styles.sendBtn, { backgroundColor: input.trim() ? NAVY : "#e2e8f0" }]}
@@ -165,6 +194,7 @@ export default function ChatRoomScreen({ navigation, route }) {
             <Ionicons name="send" size={18} color={input.trim() ? "white" : "#94a3b8"} />
           </TouchableOpacity>
         </View>
+        )}
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -227,6 +257,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16, paddingVertical: 10,
     fontSize: 15, color: "#1e293b", maxHeight: 100,
   },
+  readOnlyBar: {
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,
+    padding: 16, backgroundColor: "white", borderTopWidth: 1, borderTopColor: "#f1f5f9",
+  },
+  readOnlyText: { fontSize: 13, color: "#94a3b8" },
   sendBtn: {
     width: 42, height: 42, borderRadius: 21,
     justifyContent: "center", alignItems: "center",

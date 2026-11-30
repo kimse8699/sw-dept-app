@@ -1,5 +1,6 @@
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
-import { useEffect, useState } from "react";
+import { useFocusEffect } from "@react-navigation/native";
+import { useCallback, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -11,7 +12,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import api from "../services/api";
+import api, { errorMessage } from "../services/api";
 
 const PRIMARY = "#1B3080";
 const PRIMARY_LIGHT = "#1B308012";
@@ -101,12 +102,15 @@ export default function PollingScreen() {
   const [polls, setPolls] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    fetchPolls();
-  }, [tab]);
+  // 화면에 들어올 때마다 최신 투표 결과 불러오기
+  useFocusEffect(
+    useCallback(() => {
+      fetchPolls(true);
+    }, [tab])
+  );
 
-  const fetchPolls = async () => {
-    setLoading(true);
+  const fetchPolls = async (showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     try {
       const res = await api.get("/polls", {
         params: { active: tab === "active" ? "true" : "false" },
@@ -127,22 +131,11 @@ export default function PollingScreen() {
         onPress: async () => {
           try {
             await api.post(`/polls/${pollId}/vote`, { optionId });
-            setPolls((prev) =>
-              prev.map((p) => {
-                if (p.id !== pollId) return p;
-                return {
-                  ...p,
-                  myVote: optionId,
-                  total: p.total + 1,
-                  options: p.options.map((o) =>
-                    o.id === optionId ? { ...o, votes: o.votes + 1 } : o
-                  ),
-                };
-              })
-            );
           } catch (e) {
-            Alert.alert("오류", "투표 중 오류가 발생했습니다.");
+            Alert.alert("투표 실패", errorMessage(e, "투표 중 오류가 발생했습니다."));
           }
+          // 다른 관람객의 투표까지 반영된 최신 결과
+          fetchPolls();
         },
       },
     ]);

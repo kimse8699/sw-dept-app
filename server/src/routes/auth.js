@@ -56,6 +56,33 @@ router.post("/register", async (req, res) => {
   }
 });
 
+// POST /api/auth/guest - 로그인 없이 쓰는 관람객 계정 자동 발급
+router.post("/guest", async (req, res) => {
+  try {
+    const crypto = require("crypto");
+    const user = await User.create({
+      name: `관람객 ${crypto.randomInt(1000, 10000)}`,
+      studentId: "G" + crypto.randomBytes(4).toString("hex"), // 관람객 표시용 (G로 시작)
+      password: await bcrypt.hash(crypto.randomBytes(16).toString("hex"), 10),
+      yearId: "y1",
+      yearLabel: "관람객",
+    });
+    res.status(201).json({
+      token: signToken(user),
+      user: {
+        id: user.id,
+        name: user.name,
+        studentId: user.studentId,
+        yearId: user.yearId,
+        yearLabel: user.yearLabel,
+        isAdmin: user.isAdmin,
+      },
+    });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // POST /api/auth/login
 router.post("/login", async (req, res) => {
   const { studentId, password } = req.body;

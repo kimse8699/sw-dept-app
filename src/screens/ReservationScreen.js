@@ -14,7 +14,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import api from "../services/api";
+import api, { errorMessage } from "../services/api";
 
 const PRIMARY = "#1B3080";
 const PRIMARY_LIGHT = "#1B308012";
@@ -28,8 +28,35 @@ const CAT_ICONS = {
 };
 
 const TIME_SLOTS = ["09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00", "18:00"];
+const HOUR = 60 * 60 * 1000;
+
+// dayOffset(0=오늘, 1=내일)의 "HH:MM" 시각
+function slotDate(dayOffset, time) {
+  const d = new Date();
+  d.setDate(d.getDate() + dayOffset);
+  const [h, m] = time.split(":");
+  d.setHours(Number(h), Number(m), 0, 0);
+  return d;
+}
+
+// 이 시간대(1시간)를 다른 예약이 쓰고 있으면 그 예약을 돌려준다
+function bookingAt(bookings, start) {
+  const end = new Date(start.getTime() + HOUR);
+  return (bookings || []).find((b) => {
+    const bs = new Date(b.startTime);
+    const be = new Date(bs.getTime() + (b.duration || 1) * HOUR);
+    return bs < end && be > start;
+  });
+}
+
+const fmtTime = (iso) => {
+  const d = new Date(iso);
+  const day = d.toDateString() === new Date().toDateString() ? "오늘" : "내일";
+  return `${day} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
 
 export default function ReservationScreen({ navigation }) {
+  const [dayOffset, setDayOffset] = useState(0);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [categories, setCategories] = useState(["전체"]);
@@ -44,11 +71,13 @@ export default function ReservationScreen({ navigation }) {
     fetchItems();
   }, []);
 
-  const fetchItems = async () => {
-    setLoading(true);
+  const fetchItems = async (showSpinner = true) => {
+    if (showSpinner) setLoading(true);
     try {
       const res = await api.get("/reservations/items");
       setItems(res.data);
+      // 열려 있는 예약 창의 정보도 최신으로
+      setModalItem((cur) => (cur ? res.data.find((i) => i.id === cur.id) || null : cur));
       const cats = ["전체", ...new Set(res.data.map((i) => i.category))];
       setCategories(cats);
     } catch (e) {
@@ -63,35 +92,61 @@ export default function ReservationScreen({ navigation }) {
   const doReserve = async () => {
     if (!selectedTime) { Alert.alert("시간을 선택해주세요"); return; }
 
-    const today = new Date();
-    const [hour, min] = selectedTime.split(":");
-    today.setHours(Number(hour), Number(min), 0, 0);
+    const start = slotDate(dayOffset, selectedTime);
 
     setReserving(true);
     try {
       await api.post("/reservations", {
         itemId: modalItem.id,
         itemName: modalItem.name,
-        startTime: today.toISOString(),
+        startTime: start.toISOString(),
         duration: Number(duration),
         purpose,
       });
-      setItems((prev) =>
-        prev.map((i) =>
-          i.id === modalItem.id ? { ...i, available: false, reservedBy: "김소연 (22학번)" } : i
-        )
+      Alert.alert(
+        "예약 완료",
+        `${modalItem.name} 예약이 완료되었습니다.\n시간: ${dayOffset ? "내일" : "오늘"} ${selectedTime} (${duration}시간)`
       );
-      Alert.alert("예약 완료", `${modalItem.name} 예약이 완료되었습니다.\n시간: ${selectedTime} (${duration}시간)`);
-      setModalItem(null);
-      setSelectedTime(null);
-      setDuration("1");
-      setPurpose("");
+      closeModal();
     } catch (e) {
-      Alert.alert("예약 실패", "예약 중 오류가 발생했습니다.");
+      Alert.alert("예약 실패", errorMessage(e, "예약 중 오류가 발생했습니다."));
     } finally {
       setReserving(false);
+      fetchItems(false);
     }
   };
+
+  const cancelReservation = (booking) => {
+    Alert.alert("예약 취소", `${fmtTime(booking.startTime)} 예약을 취소할까요?`, [
+      { text: "아니요", style: "cancel" },
+      {
+        text: "취소하기",
+        style: "destructive",
+        onPress: async () => {
+          try {
+            await api.delete(`/reservations/${booking.id}`);
+          } catch (e) {
+            Alert.alert("취소 실패", errorMessage(e));
+          }
+          fetchItems(false);
+        },
+      },
+    ]);
+  };
+
+  const openModal = (item) => {
+    setModalItem(item);
+    fetchItems(false); // 다른 사람이 방금 한 예약까지 반영
+  };
+
+  const closeModal = () => {
+    setModalItem(null);
+    setSelectedTime(null);
+    setDuration("1");
+    setPurpose("");
+  };
+
+  const myBookings = (modalItem?.bookings || []).filter((b) => b.mine);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -151,17 +206,17 @@ export default function ReservationScreen({ navigation }) {
                 <Text style={styles.itemName}>{item.name}</Text>
                 <Text style={styles.itemModel}>{item.description}</Text>
                 {!item.available && item.reservedBy && (
-                  <Text style={styles.reservedInfo}>사용 중: {item.reservedBy}</Text>
+                  <Text style={styles.reservedInfo}>지금 사용 중: {item.reservedBy}</Text>
+                )}
+                {item.bookings?.length > 0 && (
+                  <Text style={styles.bookingCount}>
+                    예약 {item.bookings.length}건
+                    {item.bookings.some((b) => b.mine) ? " · 내 예약 있음" : ""}
+                  </Text>
                 )}
               </View>
-              <TouchableOpacity
-                style={[styles.reserveBtn, !item.available && styles.reserveBtnDisabled]}
-                onPress={() => item.available && setModalItem(item)}
-                disabled={!item.available}
-              >
-                <Text style={[styles.reserveBtnText, !item.available && { color: "#94a3b8" }]}>
-                  {item.available ? "예약" : "사용중"}
-                </Text>
+              <TouchableOpacity style={styles.reserveBtn} onPress={() => openModal(item)}>
+                <Text style={styles.reserveBtnText}>예약</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -180,26 +235,77 @@ export default function ReservationScreen({ navigation }) {
           <View style={styles.modalCard}>
             <View style={styles.modalHeader}>
               <Text style={styles.modalTitle}>{modalItem?.name} 예약</Text>
-              <TouchableOpacity onPress={() => { setModalItem(null); setSelectedTime(null); }}>
+              <TouchableOpacity onPress={closeModal}>
                 <Ionicons name="close" size={24} color="#64748b" />
               </TouchableOpacity>
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false}>
-              <Text style={styles.fieldLabel}>예약 시간</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 16 }}>
-                <View style={{ flexDirection: "row", gap: 8 }}>
-                  {TIME_SLOTS.map((t) => (
-                    <TouchableOpacity
-                      key={t}
-                      style={[styles.timeSlot, selectedTime === t && styles.timeSlotActive]}
-                      onPress={() => setSelectedTime(t)}
-                    >
-                      <Text style={[styles.timeSlotText, selectedTime === t && { color: "white" }]}>{t}</Text>
-                    </TouchableOpacity>
+              {myBookings.length > 0 && (
+                <View style={styles.myBox}>
+                  <Text style={styles.myBoxTitle}>내 예약</Text>
+                  {myBookings.map((b) => (
+                    <View key={b.id} style={styles.myRow}>
+                      <Text style={styles.myRowText}>
+                        {fmtTime(b.startTime)} · {b.duration}시간
+                      </Text>
+                      <TouchableOpacity onPress={() => cancelReservation(b)}>
+                        <Text style={styles.cancelText}>취소</Text>
+                      </TouchableOpacity>
+                    </View>
                   ))}
                 </View>
+              )}
+
+              <Text style={styles.fieldLabel}>날짜</Text>
+              <View style={styles.durationRow}>
+                {["오늘", "내일"].map((label, idx) => (
+                  <TouchableOpacity
+                    key={label}
+                    style={[styles.durBtn, dayOffset === idx && styles.durBtnActive]}
+                    onPress={() => { setDayOffset(idx); setSelectedTime(null); }}
+                  >
+                    <Text style={[styles.durText, dayOffset === idx && { color: "white" }]}>{label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              <Text style={styles.fieldLabel}>예약 시간</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 6 }}>
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  {TIME_SLOTS.map((t) => {
+                    const start = slotDate(dayOffset, t);
+                    const past = start.getTime() + HOUR <= Date.now();
+                    const taken = bookingAt(modalItem?.bookings, start);
+                    const disabled = past || !!taken;
+                    return (
+                      <TouchableOpacity
+                        key={t}
+                        style={[
+                          styles.timeSlot,
+                          disabled && styles.timeSlotDisabled,
+                          taken?.mine && styles.timeSlotMine,
+                          selectedTime === t && styles.timeSlotActive,
+                        ]}
+                        onPress={() => !disabled && setSelectedTime(t)}
+                        disabled={disabled}
+                      >
+                        <Text
+                          style={[
+                            styles.timeSlotText,
+                            disabled && { color: "#cbd5e1" },
+                            taken?.mine && { color: PRIMARY },
+                            selectedTime === t && { color: "white" },
+                          ]}
+                        >
+                          {t}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
               </ScrollView>
+              <Text style={styles.slotHint}>회색 시간은 지났거나 이미 예약된 시간입니다.</Text>
 
               <Text style={styles.fieldLabel}>사용 시간 (시간)</Text>
               <View style={styles.durationRow}>
@@ -275,6 +381,7 @@ const styles = StyleSheet.create({
   itemName: { fontSize: 16, fontWeight: "700", color: "#1e293b", marginBottom: 4 },
   itemModel: { fontSize: 13, color: "#64748b" },
   reservedInfo: { fontSize: 12, color: "#ef4444", marginTop: 4 },
+  bookingCount: { fontSize: 12, color: "#64748b", marginTop: 4 },
 
   reserveBtn: { backgroundColor: PRIMARY, paddingHorizontal: 16, paddingVertical: 9, borderRadius: 12 },
   reserveBtnDisabled: { backgroundColor: "#f1f5f9" },
@@ -288,6 +395,14 @@ const styles = StyleSheet.create({
   fieldLabel: { fontSize: 14, fontWeight: "700", color: "#64748b", marginBottom: 10 },
   timeSlot: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 12, borderWidth: 1.5, borderColor: "#e2e8f0" },
   timeSlotActive: { backgroundColor: PRIMARY, borderColor: PRIMARY },
+  timeSlotDisabled: { backgroundColor: "#f8fafc", borderColor: "#f1f5f9" },
+  timeSlotMine: { borderColor: PRIMARY, backgroundColor: PRIMARY_LIGHT },
+  slotHint: { fontSize: 12, color: "#94a3b8", marginBottom: 16 },
+  myBox: { backgroundColor: PRIMARY_LIGHT, borderRadius: 14, padding: 14, marginBottom: 18, gap: 8 },
+  myBoxTitle: { fontSize: 13, fontWeight: "800", color: PRIMARY },
+  myRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
+  myRowText: { fontSize: 14, color: "#1e293b", fontWeight: "600" },
+  cancelText: { fontSize: 13, color: "#ef4444", fontWeight: "700" },
   timeSlotText: { fontSize: 14, fontWeight: "600", color: "#374151" },
 
   durationRow: { flexDirection: "row", gap: 10, marginBottom: 20 },

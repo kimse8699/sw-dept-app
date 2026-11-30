@@ -1,6 +1,11 @@
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
+import { useFocusEffect } from "@react-navigation/native";
+import { useCallback, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
+  Modal,
+  TextInput,
   Platform,
   SafeAreaView,
   ScrollView,
@@ -10,6 +15,7 @@ import {
   View,
 } from "react-native";
 import { useAuth } from "../context/AuthContext";
+import api from "../services/api";
 
 const PRIMARY = "#1B3080";
 const PRIMARY_LIGHT = "#1B308012";
@@ -18,8 +24,8 @@ const MENU_ITEMS = [
   {
     section: "나의 활동",
     items: [
-      { icon: "calendar-check-outline", iconLib: "material", label: "내 예약 현황", badge: "2", color: PRIMARY },
-      { icon: "checkbox-outline", iconLib: "ion", label: "내 투표 현황", badge: "3", color: "#3b82f6" },
+      { icon: "calendar-check-outline", iconLib: "material", label: "내 예약 현황", badgeKey: "reservations", color: PRIMARY },
+      { icon: "checkbox-outline", iconLib: "ion", label: "내 투표 현황", badgeKey: "votes", color: "#3b82f6" },
       { icon: "notifications-outline", iconLib: "ion", label: "알림 설정", color: "#f59e0b" },
     ],
   },
@@ -36,23 +42,60 @@ const MENU_ITEMS = [
     items: [
       { icon: "shield-checkmark-outline", iconLib: "ion", label: "이용 약관 및 개인정보처리방침", color: "#64748b" },
       { icon: "help-circle-outline", iconLib: "ion", label: "문의하기", color: "#64748b" },
-      { icon: "log-out-outline", iconLib: "ion", label: "로그아웃", color: "#ef4444", danger: true },
     ],
   },
 ];
 
 export default function MyScreen({ navigation }) {
-  const { profile, logout } = useAuth();
+  const { profile, updateName } = useAuth();
+  const [editing, setEditing] = useState(false);
+  const [nameInput, setNameInput] = useState("");
+  const [saving, setSaving] = useState(false);
   const displayName = profile?.name || "사용자";
-  const studentId = profile?.studentId || "-";
+  const isGuest = (profile?.studentId || "").startsWith("G");
+  const studentId = isGuest ? "전시회 관람객" : profile?.studentId || "-";
+  const [stats, setStats] = useState({ reservations: 0, votes: 0, notices: 0 });
+
+  // 화면에 들어올 때마다 실제 활동 수 불러오기
+  useFocusEffect(
+    useCallback(() => {
+      (async () => {
+        try {
+          const [r, active, ended, n] = await Promise.all([
+            api.get("/reservations"),
+            api.get("/polls", { params: { active: "true" } }),
+            api.get("/polls", { params: { active: "false" } }),
+            api.get("/notices"),
+          ]);
+          setStats({
+            reservations: r.data.filter((x) => x.status === "active").length,
+            votes: [...active.data, ...ended.data].filter((p) => p.myVote != null).length,
+            notices: n.data.length,
+          });
+        } catch {}
+      })();
+    }, [])
+  );
   const yearLabel = profile?.yearLabel || "";
   const initials = displayName.slice(-2);
 
-  const handleLogout = () => {
-    Alert.alert("로그아웃", "정말 로그아웃하시겠습니까?", [
-      { text: "취소", style: "cancel" },
-      { text: "로그아웃", style: "destructive", onPress: logout },
-    ]);
+  const openEdit = () => {
+    setNameInput(displayName);
+    setEditing(true);
+  };
+
+  const saveName = async () => {
+    const trimmed = nameInput.trim();
+    if (!trimmed) return Alert.alert("닉네임을 입력해주세요");
+    setSaving(true);
+    try {
+      await updateName(trimmed);
+      setEditing(false);
+    } catch (e) {
+      Alert.alert("변경 실패", e?.response?.data?.error || "닉네임을 바꾸지 못했습니다.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -75,10 +118,10 @@ export default function MyScreen({ navigation }) {
             <Text style={styles.profileName}>{displayName}</Text>
             <Text style={styles.profileSub}>소프트웨어융합학과 · {studentId}</Text>
             <View style={[styles.gradeBadge, { backgroundColor: PRIMARY_LIGHT }]}>
-              <Text style={[styles.gradeText, { color: PRIMARY }]}>{yearLabel} 1학기</Text>
+              <Text style={[styles.gradeText, { color: PRIMARY }]}>{isGuest ? yearLabel : `${yearLabel} 1학기`}</Text>
             </View>
           </View>
-          <TouchableOpacity style={styles.editBtn}>
+          <TouchableOpacity style={styles.editBtn} onPress={openEdit}>
             <Ionicons name="pencil-outline" size={18} color={PRIMARY} />
           </TouchableOpacity>
         </View>
@@ -86,18 +129,18 @@ export default function MyScreen({ navigation }) {
         {/* 통계 */}
         <View style={styles.statsRow}>
           <View style={styles.statItem}>
-            <Text style={[styles.statNum, { color: PRIMARY }]}>2</Text>
+            <Text style={[styles.statNum, { color: PRIMARY }]}>{stats.reservations}</Text>
             <Text style={styles.statLabel}>예약 중</Text>
           </View>
           <View style={styles.statDivider} />
           <View style={styles.statItem}>
-            <Text style={[styles.statNum, { color: "#3b82f6" }]}>3</Text>
+            <Text style={[styles.statNum, { color: "#3b82f6" }]}>{stats.votes}</Text>
             <Text style={styles.statLabel}>투표 참여</Text>
           </View>
           <View style={styles.statDivider} />
           <View style={styles.statItem}>
-            <Text style={[styles.statNum, { color: "#f59e0b" }]}>6</Text>
-            <Text style={styles.statLabel}>읽은 공지</Text>
+            <Text style={[styles.statNum, { color: "#f59e0b" }]}>{stats.notices}</Text>
+            <Text style={styles.statLabel}>학과 공지</Text>
           </View>
         </View>
 
@@ -113,9 +156,7 @@ export default function MyScreen({ navigation }) {
                     styles.menuItem,
                     idx > 0 && styles.menuItemBorder,
                   ]}
-                  onPress={() => {
-                    if (item.danger) handleLogout();
-                  }}
+                  onPress={() => {}}
                 >
                   <View style={[styles.menuIconWrap, { backgroundColor: item.color + "18" }]}>
                     {item.iconLib === "material" ? (
@@ -128,9 +169,9 @@ export default function MyScreen({ navigation }) {
                     {item.label}
                   </Text>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    {item.badge && (
+                    {item.badgeKey && stats[item.badgeKey] > 0 && (
                       <View style={[styles.menuBadge, { backgroundColor: item.color }]}>
-                        <Text style={styles.menuBadgeText}>{item.badge}</Text>
+                        <Text style={styles.menuBadgeText}>{stats[item.badgeKey]}</Text>
                       </View>
                     )}
                     {!item.danger && (
@@ -146,6 +187,33 @@ export default function MyScreen({ navigation }) {
         <Text style={styles.version}>버전 1.0.0</Text>
         <View style={{ height: 40 }} />
       </ScrollView>
+      {/* 닉네임 변경 */}
+      <Modal visible={editing} transparent animationType="fade" onRequestClose={() => setEditing(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>닉네임 변경</Text>
+            <Text style={styles.modalSub}>채팅에 이 이름으로 표시됩니다</Text>
+            <TextInput
+              style={styles.modalInput}
+              value={nameInput}
+              onChangeText={setNameInput}
+              maxLength={20}
+              autoFocus
+              onSubmitEditing={saveName}
+              placeholder="닉네임 (최대 20자)"
+              placeholderTextColor="#94a3b8"
+            />
+            <View style={styles.modalBtns}>
+              <TouchableOpacity style={[styles.modalBtn, styles.modalBtnGhost]} onPress={() => setEditing(false)}>
+                <Text style={styles.modalBtnGhostText}>취소</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.modalBtn} onPress={saveName} disabled={saving}>
+                {saving ? <ActivityIndicator color="white" /> : <Text style={styles.modalBtnText}>저장</Text>}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -213,4 +281,17 @@ const styles = StyleSheet.create({
   menuBadgeText: { fontSize: 11, fontWeight: "700", color: "white" },
 
   version: { textAlign: "center", fontSize: 13, color: "#cbd5e1", marginTop: 20 },
+  modalOverlay: { flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "center", padding: 28 },
+  modalCard: { backgroundColor: "white", borderRadius: 22, padding: 22 },
+  modalTitle: { fontSize: 18, fontWeight: "800", color: "#1e293b" },
+  modalSub: { fontSize: 13, color: "#94a3b8", marginTop: 4, marginBottom: 16 },
+  modalInput: {
+    backgroundColor: "#f8fafc", borderRadius: 14, padding: 14, fontSize: 16,
+    color: "#1e293b", borderWidth: 1, borderColor: "#e2e8f0", marginBottom: 16,
+  },
+  modalBtns: { flexDirection: "row", gap: 10 },
+  modalBtn: { flex: 1, backgroundColor: PRIMARY, borderRadius: 14, paddingVertical: 13, alignItems: "center" },
+  modalBtnText: { color: "white", fontWeight: "800", fontSize: 15 },
+  modalBtnGhost: { backgroundColor: "#f1f5f9" },
+  modalBtnGhostText: { color: "#64748b", fontWeight: "700", fontSize: 15 },
 });

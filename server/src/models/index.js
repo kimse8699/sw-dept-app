@@ -6,6 +6,7 @@ const PollOption = require("./PollOption");
 const PollVote = require("./PollVote");
 const Item = require("./Item");
 const Reservation = require("./Reservation");
+const ChatMessage = require("./ChatMessage");
 
 // ── Associations ──────────────────────────────────
 Poll.hasMany(PollOption, { foreignKey: "pollId", as: "options", onDelete: "CASCADE" });
@@ -20,4 +21,4 @@ Notice.belongsTo(User, { foreignKey: "createdById", as: "author" });
 Reservation.belongsTo(Item, { foreignKey: "itemId" });
 Reservation.belongsTo(User, { foreignKey: "userId" });
 
-module.exports = { sequelize, User, Notice, Poll, PollOption, PollVote, Item, Reservation };
+module.exports = { sequelize, User, Notice, Poll, PollOption, PollVote, Item, Reservation, ChatMessage };
