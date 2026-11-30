@@ -26,6 +26,7 @@ app.use("/api/notices", require("./src/routes/notices"));
 app.use("/api/polls", require("./src/routes/polls"));
 app.use("/api/reservations", require("./src/routes/reservations"));
 app.use("/api/chat", require("./src/routes/chat"));
+app.use("/api/chatbot", require("./src/routes/chatbot"));
 
 // ── 헬스체크
 app.get("/api", (req, res) => {
